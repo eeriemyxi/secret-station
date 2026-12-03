@@ -18,6 +18,9 @@ comentario_pid=$!
 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
 caddy_pid=$!
 
+$HOME/.local/bin/ntai web --port 8081 &
+ntai_pid=$!
+
 stopping=0
 trap 'stopping=1; kill -TERM "$comentario_pid" "$caddy_pid" 2>/dev/null' INT TERM
 

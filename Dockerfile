@@ -5,7 +5,7 @@ ARG ALPINE_VERSION=3.22
 ARG HUGO_VERSION=0.169.0
 ARG COMENTARIO_VERSION=3.19.0
 ARG PAPERMOD_COMMIT=118119693d8b5ac211b939775678310973bcb232
-
+ARG NTAI_VERSION=0.5.1
 
 FROM alpine:${ALPINE_VERSION} AS site
 RUN apk add --no-cache ca-certificates curl gcompat git libstdc++
@@ -38,7 +38,8 @@ RUN hugo --gc --minify --destination /srv
 
 FROM alpine:${ALPINE_VERSION} AS runtime
 ARG COMENTARIO_VERSION
-RUN apk add --no-cache ca-certificates caddy curl tini
+ARG NTAI_VERSION
+RUN apk add --no-cache ca-certificates caddy curl tini uv
 # Comentario ships a statically linked binary + frontend; checksums from the
 # release's checksums.txt.
 ARG TARGETARCH
@@ -54,6 +55,8 @@ RUN set -eu; \
     mkdir -p /opt/comentario; \
     tar -xzf /tmp/comentario.tgz -C /opt/comentario --strip-components=1; \
     rm /tmp/comentario.tgz
+
+RUN uv tool install myxi-ntai@$NTAI_VERSION
 
 COPY --from=site /srv /srv
 COPY Caddyfile /etc/caddy/Caddyfile
