@@ -7,3 +7,14 @@
 .env
 /backups/
 
+
+# Termux/ARM32 stack (termux-arm32/_bundle has downloaded artifacts)
+termux-arm32/_bundle/
+termux-arm32/_dist/
+termux-arm32/.env
+
+# Termux/ARM64 stack
+termux-arm64/_bundle/
+termux-arm64/_dist/
+termux-arm64/_data/
+termux-arm64/.env

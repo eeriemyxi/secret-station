@@ -10,6 +10,17 @@ My blogs are human written.
 I tend to edit the `justfile` with useful commands so that I don't have to
 remember my workflow. Additional notes would be on this README.
 
+## Termux (ARM64)
+There is a self-contained, reproducible container stack for rooted 64-bit ARM
+Android phones with Termux using `chroot-distro`. See
+[`termux-arm64/`](termux-arm64/README.md): one `manage.sh` for
+`doctor`/`bootstrap`/`up`/`down`/`site`/`backup`/`restore`/`bundle`/`destroy`.
+
+## Termux (ARM32)
+There is a self-contained, container-based stack for running this on a 32-bit
+ARM Android phone with Termux. See [`termux-arm32/`](termux-arm32/README.md):
+one proot-distro container, one `manage.sh` for up/down/reset/destroy.
+
 ## Docker
 Docker exists here so I don't have to do this by hand.
 
