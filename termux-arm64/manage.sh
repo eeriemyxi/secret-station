@@ -49,6 +49,7 @@ build_args_from_versions() {
         --build-arg "HUGO_VERSION=${HUGO_VERSION}" \
         --build-arg "COMENTARIO_VERSION=${COMENTARIO_VERSION}" \
         --build-arg "PAPERMOD_COMMIT=${PAPERMOD_COMMIT}" \
+        --build-arg "UV_VERSION=${UV_VERSION}" \
         --build-arg "NTAI_VERSION=${NTAI_VERSION}"
 }
 
@@ -72,22 +73,45 @@ install_db_container() {
     else
         log "Installing $DB_CONTAINER_NAME from $POSTGRES_IMAGE..."
         rt_install_image "$DB_CONTAINER_NAME" "$POSTGRES_IMAGE"
+        rt_copy_to "$STACK_DIR/db/sysv_shm_shim.c" "$DB_CONTAINER_NAME" "/tmp/sysv_shm_shim.c"
+        rt_run_isolated "$DB_CONTAINER_NAME" --entrypoint /bin/sh -- -c '
+set -eux
+apk add --no-cache gcc musl-dev
+gcc -shared -fPIC /tmp/sysv_shm_shim.c -o /usr/local/lib/libsysv_shm_shim.so
+chmod 755 /usr/local/lib/libsysv_shm_shim.so
+
+PG_BIN=$(command -v postgres || find /usr -name postgres -type f 2>/dev/null | head -n1)
+[ -n "$PG_BIN" ] || { echo "postgres binary not found" >&2; exit 1; }
+
+if [ ! -f "${PG_BIN}.real" ]; then
+    mv "$PG_BIN" "${PG_BIN}.real"
+fi
+
+cat <<"EOF" > "$PG_BIN"
+#!/bin/sh
+export LD_PRELOAD=/usr/local/lib/libsysv_shm_shim.so
+exec "$0.real" "$@"
+EOF
+chmod 755 "$PG_BIN"
+rm -f /tmp/sysv_shm_shim.c
+'
     fi
+
     rt_copy_to "$STACK_DIR/db/init-postgres.sh" "$DB_CONTAINER_NAME" "/usr/local/bin/init-postgres.sh"
     rt_exec_root "$DB_CONTAINER_NAME" -- chmod 755 /usr/local/bin/init-postgres.sh
 }
 
 run_migrations() {
     log "Applying database migrations..."
-    rt_exec_root "$DB_CONTAINER_NAME" \
-        --bind "$REPO_ROOT/migrations:/migrations:ro" \
-        -e "PGHOST=127.0.0.1" \
-        -e "PGPORT=${POSTGRES_PORT}" \
-        -e "PGUSER=postgres" \
-        -e "PGPASSWORD=${POSTGRES_PASSWORD}" \
-        -e "PGDATABASE=postgres" \
-        -e "MIGRATIONS_DIR=/migrations" \
-        -- sh /migrations/migrate.sh
+    tar -C "$REPO_ROOT/migrations" -cf - . | \
+        rt_run_isolated "$DB_CONTAINER_NAME" \
+            -e "PGHOST=127.0.0.1" \
+            -e "PGPORT=${POSTGRES_PORT}" \
+            -e "PGUSER=postgres" \
+            -e "PGPASSWORD=${POSTGRES_PASSWORD}" \
+            -e "PGDATABASE=postgres" \
+            -e "MIGRATIONS_DIR=/tmp/migrations" \
+            -- sh -c 'mkdir -p /tmp/migrations && tar -xf - -C /tmp/migrations && sh /tmp/migrations/migrate.sh'
 }
 
 cmd_doctor() {
@@ -156,16 +180,6 @@ cmd_bootstrap() {
     ensure_env_file
     load_env
 
-    # Disable Android 12+ Phantom Process Killer if possible.
-    if detect_termux; then
-        run_root /system/bin/settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true
-        if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/var/service/dockerd" ] && [ ! -f "$PREFIX/var/service/dockerd/down" ]; then
-            log "Disabling crash-looping Termux dockerd service..."
-            touch "$PREFIX/var/service/dockerd/down"
-            command -v sv >/dev/null 2>&1 && sv down dockerd >/dev/null 2>&1 || true
-        fi
-    fi
-
     rt_install_runtime "$CHROOT_DISTRO_VERSION"
     mkdir -p "$WEB_DATA_DIR" "$BUNDLE_DIR" "$DIST_DIR"
 
@@ -213,7 +227,7 @@ cmd_up() {
 
     # Wait until pg_isready succeeds before running migrations.
     local i=0
-    until rt_exec_root "$DB_CONTAINER_NAME" -- pg_isready -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres -d postgres >/dev/null 2>&1; do
+    until rt_run_isolated "$DB_CONTAINER_NAME" -- pg_isready -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres -d postgres >/dev/null 2>&1; do
         i=$((i + 1))
         [ "$i" -lt 30 ] || die "pg_isready timed out"
         sleep 1
@@ -311,7 +325,7 @@ cmd_shell() {
         web|"$WEB_CONTAINER_NAME") name="$WEB_CONTAINER_NAME" ;;
         *) die "unknown shell target: $target (use db or web)" ;;
     esac
-    rt_exec_root "$name"
+    rt_exec_root_isolated "$name"
 }
 
 cmd_site() {
@@ -370,7 +384,7 @@ cmd_rebuild() {
 cmd_psql() {
     load_env
     rt_container_running "$DB_CONTAINER_NAME" || die "$DB_CONTAINER_NAME is not running"
-    rt_exec_root "$DB_CONTAINER_NAME" -- psql -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres -d comentario
+    rt_exec_root_isolated "$DB_CONTAINER_NAME" -- psql -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres -d comentario
 }
 
 cmd_backup() {
@@ -384,7 +398,7 @@ cmd_backup() {
     trap 'rm -rf "$tmp"' EXIT
 
     log "Dumping PostgreSQL cluster to $out..."
-    rt_exec_root "$DB_CONTAINER_NAME" -- pg_dumpall -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres > "$tmp/postgres.sql"
+    rt_exec_root_isolated "$DB_CONTAINER_NAME" -- pg_dumpall -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres > "$tmp/postgres.sql"
     [ -s "$tmp/postgres.sql" ] || die "pg_dumpall produced an empty dump"
     tar -czf "$out" -C "$tmp" postgres.sql
     chmod 600 "$out"

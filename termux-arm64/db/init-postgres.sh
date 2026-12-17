@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs inside the ss-db container (postgres:18-alpine) to initialize PGDATA
 # safely for a stock Android kernel without CONFIG_SYSVIPC, then start postgres.
-set -eu
+set -eux
 
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 

@@ -6,6 +6,7 @@ ARG ALPINE_VERSION=3.22
 ARG HUGO_VERSION=0.169.0
 ARG COMENTARIO_VERSION=3.19.0
 ARG PAPERMOD_COMMIT=118119693d8b5ac211b939775678310973bcb232
+ARG UV_VERSION=0.13.17
 ARG NTAI_VERSION=0.5.2
 
 FROM alpine:${ALPINE_VERSION} AS site
@@ -35,8 +36,9 @@ RUN hugo --gc --minify --destination /srv
 
 FROM alpine:${ALPINE_VERSION} AS runtime
 ARG COMENTARIO_VERSION
+ARG UV_VERSION
 ARG NTAI_VERSION
-RUN apk add --no-cache ca-certificates caddy curl tini uv
+RUN apk add --no-cache ca-certificates caddy curl tini
 ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in \
@@ -51,7 +53,21 @@ RUN set -eu; \
     tar -xzf /tmp/comentario.tgz -C /opt/comentario --strip-components=1; \
     rm /tmp/comentario.tgz
 
-RUN uv tool install "myxi-ntai==${NTAI_VERSION}"
+# Alpine 3.22's uv (0.7.22) lacks linux-aarch64-musl Python builds, which
+# myxi-ntai>=0.5.2 requires (>=3.13); install the pinned musl release of uv.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) uv_arch=x86_64-unknown-linux-musl; uv_sha=fc144c577172cbfa374cba6d7c5495007e9d176cc8eea57b028797e8cce817d5 ;; \
+      arm64) uv_arch=aarch64-unknown-linux-musl; uv_sha=3dbbf7b37a9d0af4522ac710a56b76217ee99679f4aded4b1ceb6f72ee37d825 ;; \
+      *) echo "unsupported arch: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    uv_url="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_arch}.tar.gz"; \
+    curl -fsSL --retry 3 -o /tmp/uv.tgz "$uv_url"; \
+    echo "${uv_sha}  /tmp/uv.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 "uv-${uv_arch}/uv"; \
+    rm /tmp/uv.tgz
+
+RUN uv python install 3.13 && uv tool install --python 3.13 "myxi-ntai==${NTAI_VERSION}"
 
 COPY --from=site /srv /srv
 COPY termux-arm64/web/Caddyfile.tmpl /etc/caddy/Caddyfile.tmpl

@@ -88,11 +88,25 @@ rt_export_oci() {
     chroot-distro build -a arm64 -f "$dockerfile" -t "$tag" -o "$out_file" "$@" "$context_dir"
 }
 
+rt_run_isolated() {
+    local name="$1"
+    shift
+    cd_env
+    chroot-distro run --isolated "$name" "$@"
+}
+
 rt_run_detached_isolated() {
     local name="$1"
     shift
     cd_env
     chroot-distro run -d --isolated "$@" "$name"
+}
+
+rt_run_ns_binds() {
+    local name="$1"
+    shift
+    cd_env
+    CD_USE_NS=1 chroot-distro run --minimal "$name" "$@"
 }
 
 rt_run_detached_ns_binds() {
@@ -107,6 +121,13 @@ rt_exec_root() {
     shift
     cd_env
     chroot-distro login "$name" "$@"
+}
+
+rt_exec_root_isolated() {
+    local name="$1"
+    shift
+    cd_env
+    chroot-distro login --isolated "$name" "$@"
 }
 
 rt_copy_to() {
