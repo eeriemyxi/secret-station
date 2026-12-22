@@ -1,6 +1,11 @@
 # Container runtime adapter backed by sabamdarif/chroot-distro.
+# shellcheck shell=bash
 # Keeping all chroot-distro invocations isolated here makes it straightforward
 # to swap backends (e.g. raw toybox chroot + unshare) without touching manage.sh.
+#
+# Every helper puts the container name first, before any options: chroot-distro's
+# argparse accepts options in any order, and a fixed shape keeps run/exec forms
+# uniform and reviewable.
 
 cd_env() {
     export CD_SU_MOUNT_MASTER=1
@@ -10,6 +15,23 @@ cd_env() {
     if [ -n "${HOME:-}" ]; then
         export TERMUX__HOME="$HOME"
     fi
+}
+
+# chroot-distro keys every RUN on the environment the step can see: TERM,
+# COLORTERM and the proxy variables come from this shell, and the CD_* flags
+# change the isolation inputs. A rebuild from a different terminal (or boot
+# context) would miss every cached step and re-download everything, so builds
+# always run with the same normalized environment.
+rt_build_env() {
+    cd_env
+    export TERM=dumb
+    # Bound the cache so old layers cannot grow without limit; 8 GiB keeps
+    # several generations of the web image on a phone with tens of GB free.
+    export CD_BUILD_CACHE_MAX="${CD_BUILD_CACHE_MAX:-8G}"
+    unset COLORTERM \
+        HTTP_PROXY HTTPS_PROXY NO_PROXY FTP_PROXY ALL_PROXY \
+        http_proxy https_proxy no_proxy ftp_proxy all_proxy \
+        CD_USE_NS CD_USE_ISOLATION CD_NO_CAP_DROP
 }
 
 rt_available() {
@@ -41,23 +63,41 @@ rt_install_runtime() {
     fi
 }
 
-rt_container_exists() {
-    local name="$1"
+# On Termux every chroot-distro call elevates through su and pays its Python
+# startup: `list -q` measured 1.2-1.7 s on the device. Prime the two queries
+# once per manage.sh process and invalidate after anything that changes them.
+_RT_STATE_READY=0
+_RT_LIST=""
+_RT_PS_JSON=""
+
+rt_state_invalidate() {
+    _RT_STATE_READY=0
+    _RT_LIST=""
+    _RT_PS_JSON=""
+}
+
+rt_state_prime() {
+    [ "$_RT_STATE_READY" = 1 ] && return 0
     cd_env
-    chroot-distro list -q 2>/dev/null | grep -Fxq "$name"
+    _RT_LIST=$(chroot-distro list -q 2>/dev/null || true)
+    _RT_PS_JSON=$(chroot-distro ps --json 2>/dev/null || printf '{"sessions":[]}')
+    _RT_STATE_READY=1
+}
+
+rt_container_exists() {
+    rt_state_prime
+    printf '%s\n' "$_RT_LIST" | grep -Fxq "$1"
 }
 
 rt_container_running() {
-    local name="$1"
-    cd_env
-    python3 -c '
-import json, subprocess, sys
-out = subprocess.check_output(["chroot-distro", "ps", "--json"], text=True)
-data = json.loads(out)
+    rt_state_prime
+    printf '%s' "$_RT_PS_JSON" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
 name = sys.argv[1]
 alive = any(s.get("container") == name for s in data.get("sessions", []))
 sys.exit(0 if alive else 1)
-' "$name" 2>/dev/null
+' "$1" 2>/dev/null
 }
 
 rt_install_image() {
@@ -65,16 +105,16 @@ rt_install_image() {
     local image="$2"
     cd_env
     chroot-distro install -a arm64 --name "$name" "$image"
+    rt_state_invalidate
 }
 
-rt_build_and_install() {
+rt_build_image() {
     local tag="$1"
-    local name="$2"
-    local dockerfile="$3"
-    local context_dir="$4"
-    shift 4
-    cd_env
-    chroot-distro build -a arm64 -f "$dockerfile" -t "$tag" --install-as "$name" "$@" "$context_dir"
+    local dockerfile="$2"
+    local context_dir="$3"
+    shift 3
+    rt_build_env
+    chroot-distro build -a arm64 -f "$dockerfile" -t "$tag" "$@" "$context_dir"
 }
 
 rt_export_oci() {
@@ -83,7 +123,7 @@ rt_export_oci() {
     local out_file="$3"
     local context_dir="$4"
     shift 4
-    cd_env
+    rt_build_env
     rm -f "$out_file"
     chroot-distro build -a arm64 -f "$dockerfile" -t "$tag" -o "$out_file" "$@" "$context_dir"
 }
@@ -99,21 +139,19 @@ rt_run_detached_isolated() {
     local name="$1"
     shift
     cd_env
-    chroot-distro run -d --isolated "$@" "$name"
+    chroot-distro run -d --isolated "$name" "$@"
+    rt_state_invalidate
 }
 
-rt_run_ns_binds() {
+# `--minimal` keeps only basic mounts and silently ignores custom binds, so
+# /data would be a plain rootfs directory. Plain `run` honors the bind; none of
+# the namespace modes are requested here.
+rt_run_detached_with_binds() {
     local name="$1"
     shift
     cd_env
-    CD_USE_NS=1 chroot-distro run --minimal "$name" "$@"
-}
-
-rt_run_detached_ns_binds() {
-    local name="$1"
-    shift
-    cd_env
-    CD_USE_NS=1 chroot-distro run -d --minimal "$@" "$name"
+    chroot-distro run -d "$name" "$@"
+    rt_state_invalidate
 }
 
 rt_exec_root() {
@@ -148,28 +186,46 @@ rt_sync_dir_to() {
 
 rt_stop() {
     local name="$1"
+    local rc=0
     cd_env
     if rt_container_running "$name"; then
-        chroot-distro kill "$name" || true
+        chroot-distro kill "$name" || rc=1
+        rt_state_invalidate
     fi
-    chroot-distro unmount "$name" >/dev/null 2>&1 || true
+    if rt_container_exists "$name"; then
+        chroot-distro unmount "$name" >/dev/null 2>&1 || rc=1
+        rt_state_invalidate
+    fi
+    return "$rc"
 }
 
 rt_remove() {
     local name="$1"
     cd_env
     if rt_container_exists "$name"; then
-        rt_stop "$name"
+        rt_stop "$name" || warn "$name did not stop or unmount cleanly before removal"
         chroot-distro remove "$name"
+        rt_state_invalidate
     fi
 }
 
 rt_backup_container() {
     local name="$1"
     local out_file="$2"
+    local tmpdir tmp
     cd_env
-    rm -f "$out_file"
-    chroot-distro backup "$name" -o "$out_file"
+    # Keep the previous archive until the new one is complete: a failed backup
+    # must not leave the operator without the old bundle. The temp file keeps
+    # the final name (and therefore the compression extension).
+    tmpdir=$(mktemp -d "$(dirname "$out_file")/.bundle.XXXXXX")
+    tmp="$tmpdir/$(basename "$out_file")"
+    if chroot-distro backup "$name" -o "$tmp"; then
+        mv -f "$tmp" "$out_file"
+        rmdir "$tmpdir" 2>/dev/null || true
+    else
+        rm -rf "$tmpdir"
+        return 1
+    fi
 }
 
 rt_log_file() {

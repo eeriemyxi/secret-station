@@ -75,10 +75,11 @@ termux-arm64/
 - `logs [db|web] [-f]` — View or follow `run.log`.
 - `shell [db|web]` — Enter container shell.
 - `site` — Rebuild only Hugo static files and sync them into `ss-web:/srv` (or fast-rebuild `ss-web` if needed).
-- `rebuild` — Rebuild `ss-web` image from `Dockerfile`, export `_dist/` OCI tarball, replace `ss-web`, keep DB & `_data/web`.
+- `rebuild [--no-start]` — Rebuild `ss-web` image from `Dockerfile`, replace `ss-web`, keep DB & `_data/web`.
 - `psql` — Open interactive `psql` in `ss-db`.
 - `backup [dir]` / `restore <file>` — `just backup`/`just __restore`-compatible `postgres.sql` tarballs.
-- `bundle` — Export offline wheels + `ss-db` backup + `ss-web` OCI/rootfs tarballs to `_bundle/` & `_dist/`.
+- `bundle` — Export offline wheels + pristine `ss-db` seed + `ss-web` OCI tarball to `_bundle/` & `_dist/`.
+- `cache [status|prune [SIZE]]` — Inspect or prune chroot-distro's build cache.
 - `reset` — Wipe DB cluster + `_data/web` cleanly and re-run `up`.
 - `destroy [--purge-cache]` — Stop and remove `ss-db`, `ss-web`, and `_data/`.
 - `boot [install|uninstall|status]` — Manage Magisk `/data/adb/service.d/secret-station.sh`.

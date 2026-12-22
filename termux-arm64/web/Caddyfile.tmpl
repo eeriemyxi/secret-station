@@ -7,10 +7,20 @@
 __CADDY_LISTEN__ {
 	encode zstd gzip
 
+	header {
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
 	# Comentario serves itself *including* the /comentario prefix (BASE_URL), so
 	# the path must reach it unstripped — /comentario/comentario.js, /comentario/api/...,
 	# /comentario/ws. `handle_path` would 404 the embed script.
 	handle /comentario/* {
+		# The embed script bakes in BASE_URL; don't let browsers/CF serve a stale copy.
+		header /comentario/*.js {
+			Cache-Control "no-cache"
+			defer
+		}
 		reverse_proxy 127.0.0.1:__COMENTARIO_PORT__
 	}
 
@@ -27,5 +37,10 @@ __CADDY_LISTEN__ {
 	handle_errors {
 		rewrite * /404.html
 		file_server
+	}
+
+	log {
+		output stdout
+		format console
 	}
 }

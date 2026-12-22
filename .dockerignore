@@ -4,4 +4,9 @@ public
 resources
 themes
 .env
+**/.env
 *.md
+termux-arm64/_data
+termux-arm64/_bundle
+termux-arm64/_dist
+backups
